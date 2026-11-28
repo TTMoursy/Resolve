@@ -4,22 +4,21 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp, jaxopt
 import numpy as np, pickle, os
 from .pixel_routines import (
-    pix_order_list,
-    uniq2nside,
-    nest2uniq, 
-    uniq2nest, 
-    nest2range, 
-    uniq2range, 
     split, 
     combine, 
     get_available_pixels_for_combining, 
-    rasterize, 
-    unrasterize
+    rasterize
 )
 
-def default_prior(uniq_in):
+def default_model_prior(uniq_in):
     """
-    Uniform priors on meshes.
+    Default prior on meshes.
+    """
+    return 0.25 ** (len(uniq_in) / 3)
+
+def uniform_model_prior(uniq_in):
+    """
+    Uniform prior on meshes.
     """
     return 1
 
@@ -41,7 +40,7 @@ def sample(
     lnlikes_file_name = 'lnlikes.npy',
     cache_file_name = 'cache.pkl',
     npad = 100,
-    prior_on_model = default_prior,
+    prior_on_model = default_model_prior,
     save_cache = False
 ):
     """
@@ -176,12 +175,6 @@ def sample(
         r = rho - R @ 10**jnp.repeat(P_input[sort], repeats=num_subpixels, total_repeat_length=U.shape[0])
         return Lt @ r
     LevenbergMarquardt = jax.jit(jaxopt.LevenbergMarquardt(residuals, materialize_jac=True, jit=True, maxiter=500).run)
-    
-    @jax.jit
-    def objective(P_input, R, sort, num_subpixels, U, rho, Cinv):
-        r = rho - R @ 10**jnp.repeat(P_input[sort], repeats=num_subpixels, total_repeat_length=U.shape[0])
-        return 0.5*r.T @ Cinv @ r
-    LBFGS = jax.jit(jaxopt.LBFGS(objective, jit=True, maxiter=100).run)
 
     def get_optimalmap(uniq_in):
         _NPAD = np.max((npad, len(uniq_in)))
@@ -203,15 +196,7 @@ def sample(
             initial_state = jnp.zeros(_NPAD).at[:len(initial_state)].set(initial_state)
             
             opt_P, state = LevenbergMarquardt(initial_state, R, sort, num_subpixels, U, rho, Lt)
-            iters, val, jac = state[0], state[4], state[8]
-            # try LBFGS to initialize LM
-            if np.any(np.isnan(opt_P)) or np.logical_and(iters < 3, np.any(np.isnan(jac))):
-                opt_P_LBFGS, _ = LBFGS(initial_state, R, sort, num_subpixels, U, rho, Cinv)
-                opt_P_retry, state_retry = LevenbergMarquardt(opt_P_LBFGS, R, sort, num_subpixels, U, rho, Lt)
-                val_retry, jac_retry = state_retry[4], state_retry[8]
-                opt_P = [opt_P, opt_P_retry][np.argmin([val, val_retry])][:len(uniq_in)]
-            else:
-                opt_P = opt_P[:len(uniq_in)]
+            opt_P = opt_P[:len(uniq_in)]
             cached_fitted_meshes[key] = opt_P[np.argsort(uniq_in)]
         return np.asarray(np.clip(opt_P, prior[0]+1, prior[1]))
     
@@ -315,24 +300,6 @@ def sample(
         P = np.where(P > prior[1], sorted_P_in, P)
         return uniq_in, np.asarray(P[np.argsort(sort)]), 1, 1
 
-    def shuffle_brightest_pixel(uniq_in, P_in):
-        brightest_pixel = uniq_in[np.argmax(P_in)]
-        sup_pixel = brightest_pixel // 4
-        sub_pixels = sup_pixel*4 + np.arange(4)
-        if not np.all(np.isin(sub_pixels, uniq_in)):
-            return uniq_in, P_in, 1, 1
-        mask = np.argwhere( (uniq_in == sub_pixels[:,None]).sum(axis=0) )
-        P = np.copy(P_in)
-        P[mask] = np.random.shuffle(P[mask])
-        return uniq_in, P, 1, 1
-
-    def swap_two_brightest_pixels(uniq_in, P_in):
-        brightest_two_pixels = uniq_in[np.argsort(P_in)][-2:]
-        mask = np.argwhere( (uniq_in == brightest_two_pixels[:,None]).sum(axis=0) )
-        P = np.copy(P_in)
-        P[mask] = np.flipud(P[mask])
-        return uniq_in, P, 1, 1
-
     def triangular_pdf(x):
         return 2 * (prior[1] - x) / prior_range**2
 
@@ -389,19 +356,19 @@ def sample(
         q_backward = (-0.5 * delta_constrained_backward.T @ C_slice @ delta_constrained_backward).sum() - .5*len(constrained_pixels_backward)*np.log(2*np.pi) - np.linalg.slogdet(C_slice)[1]
         q_backward += np.log(.9/(upper_limits_backward-prior[0]) + .1*triangular_pdf(P_in[unconstrained_mask_backward])).sum()
         q_ratio = np.exp(q_backward - q_forward)
-        pixels_available_for_combining = get_available_pixels_for_combining(uniq)
+        clusters_available_for_combining = get_available_pixels_for_combining(uniq)
         j_forward = 1 / mask.sum()
-        j_backward = 1 / len(pixels_available_for_combining)
+        j_backward = 1 / len(clusters_available_for_combining)
         j_ratio = j_backward / j_forward
         return uniq, P, q_ratio.item(), j_ratio.item()
     
     def general_combine_move(uniq_in, P_in, adjust_other_pixels):
         # choose pixel
-        pixels_available_for_combining = get_available_pixels_for_combining(uniq_in)
-        if len(pixels_available_for_combining) == 0:
+        clusters_available_for_combining = get_available_pixels_for_combining(uniq_in)
+        if len(clusters_available_for_combining) == 0:
             return uniq_in, P_in, 1, 1
-        uniq_to_combine = np.random.choice(pixels_available_for_combining)
-        uniq_of_combined_pixels = uniq_to_combine // 4 * 4 + np.arange(4)
+        uniq_to_combine = np.random.choice(clusters_available_for_combining)
+        uniq_of_combined_pixels = uniq_to_combine + np.arange(4)
         
         uniq = combine(uniq_to_combine, np.copy(uniq_in))
         opt_amplitudes_forward = get_optimalmap(uniq)
@@ -452,7 +419,7 @@ def sample(
         q_ratio = np.exp(q_backward - q_forward)
         
         mask = uniq < max_uniq
-        j_forward = 1 / len(pixels_available_for_combining)
+        j_forward = 1 / len(clusters_available_for_combining)
         j_backward = 1 / mask.sum()
         j_ratio = j_backward / j_forward
         return uniq, P, q_ratio.item(), j_ratio.item()
@@ -476,7 +443,7 @@ def sample(
         q_ratios = rejected_q_ratio * y2z_q_ratio
         j_ratios = rejected_j_ratio * y2z_j_ratio
     
-        y2z_model_prior_ratio = 2**(prior_on_model(z_uniq) - prior_on_model(rejected_uniq))
+        y2z_model_prior_ratio = prior_on_model(z_uniq) / prior_on_model(rejected_uniq)
         y2z_param_prior_ratio = (1/prior_range) ** (len(z_uniq) - len(rejected_uniq))
         y2z_acceptance_ratio = np.min([1, 
                                        1/( y2z_model_prior_ratio*y2z_param_prior_ratio*np.exp(z_lnlike - rejected_lnlike)*y2z_j_ratio*y2z_q_ratio )])
@@ -491,7 +458,7 @@ def sample(
 
     def step():
         outside_prior_checker = False
-        proposal = np.random.choice([change_amplitudes, split_a_pixel, combine_a_pixel, split_a_pixel_without_adjusting_others, combine_a_pixel_without_adjusting_others, shuffle_brightest_pixel, swap_two_brightest_pixels], p=[0.46,0.11,0.11,0.11,0.11,0.05,0.05])
+        proposal = np.random.choice([change_amplitudes, split_a_pixel, combine_a_pixel, split_a_pixel_without_adjusting_others, combine_a_pixel_without_adjusting_others], p=[0.48,0.13,0.13,0.13,0.13])
         uniq, P, q_ratio, j_ratio = proposal(*samples[-1])
         new_point = (uniq, P)
         prior_ratio = (1/prior_range) ** (len(uniq) - len(samples[-1][0]))
