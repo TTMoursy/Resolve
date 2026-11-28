@@ -3,19 +3,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp, jaxopt
 import numpy as np
-from .pixel_routines import (
-    pix_order_list,
-    uniq2nside,
-    nest2uniq, 
-    uniq2nest, 
-    nest2range, 
-    uniq2range, 
-    split, 
-    combine, 
-    get_available_pixels_for_combining, 
-    rasterize, 
-    unrasterize
-)
+from .pixel_routines import split, rasterize
 
 def split_mesh(mesh, log10_density, cdf_threshold):
     pixareas = mhp.HealpixBase(uniq=mesh).pixarea().value
