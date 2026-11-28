@@ -41,7 +41,8 @@ def sample(
     cache_file_name = 'cache.pkl',
     npad = 100,
     prior_on_model = default_model_prior,
-    save_cache = False
+    save_cache = False,
+    seed = None
 ):
     """
     Run the sampler.
@@ -61,22 +62,10 @@ def sample(
             how many iterations to run the sampler for.
         save_every_N_iterations (int)
             how many iterations to run between saves.
-        save_cache (bool)
-            whether to save the cache or not.
-            it is useful to save the cache if one plans to resume the sampler.
         resume (bool)
             whether to resume from a previous run.
         load_cache (bool)
             whether to load a previously saved cache located in outdir/cache_file_name.
-        outdir (str)
-            name of directory to save outputs to.
-        chain_file_name (str)
-            name of chain file (excluding directory name) to save chain to.
-        lnlikes_file_name (str)
-            name of lnlikes file (excluding directory name) to save lnlikes to.
-        cache_file_name (str)
-            name of cache file (excluding directory name) to save cache to.
-            ignored if save_cache is False.
         initial_uniq (None or np.ndarray)
             an np.ndarray containing UNIQ indices specifying a starting mesh for the sampler.
             if None, the sampler starts with a single-resolution mesh at initial_nside.
@@ -89,11 +78,27 @@ def sample(
             must be a power of two.
         prior (list)
             a two-element list representing a uniform prior [lower, upper] on log_10 angular power densities of pixels.
-        prior_on_model (callable)
-            callable that accepts an np.ndarray of UNIQ indices and returns a prior weight (float or int) on the model.
+        outdir (str)
+            name of directory to save outputs to.
+        chain_file_name (str)
+            name of chain file (excluding directory name) to save chain to.
+        lnlikes_file_name (str)
+            name of lnlikes file (excluding directory name) to save lnlikes to.
+        cache_file_name (str)
+            name of cache file (excluding directory name) to save cache to.
+            ignored if save_cache is False.
         npad (int)
             size of padding for meshes to avoid JIT recompilation due to different size inputs to functions.
+        prior_on_model (callable)
+            callable that accepts an np.ndarray of UNIQ indices and returns a prior weight (float or int) on the model.
+        save_cache (bool)
+            whether to save the cache or not.
+            it is useful to save the cache if one plans to resume the sampler.
+        seed (None or int)
+            seed for random number generator.
     """
+
+    rng = np.random.default_rng(seed)
     
     prior_range = prior[1] - prior[0]
     max_uniq = 16*(max_nside//2)**2 # this is the max uniq that a split is allowed for; so not really the max uniq allowed
@@ -162,7 +167,7 @@ def sample(
         R = response(uniq_in)
         M = R.T @ Cinv @ R
         X = R.T @ Cinv @ rho
-        pixelmap = np.linalg.inv(M + .001*np.diag(np.ones_like(X))) @ X
+        pixelmap = np.linalg.solve(M + .001*np.diag(np.ones_like(X)), X)
         orf = R @ pixelmap
         A2 = (orf.T @ Cinv @ rho) / (orf.T @ Cinv @ orf)
         pixelmap *= A2
@@ -295,7 +300,7 @@ def sample(
         L = cached_inverse_hessian_cholesky_decompositions[key]
     
         sorted_P_in = P_in[sort]
-        P = L @ np.random.standard_normal(len(sorted_P_in)) + sorted_P_in
+        P = L @ rng.standard_normal(len(sorted_P_in)) + sorted_P_in
         P = np.where(P < prior[0], sorted_P_in, P)
         P = np.where(P > prior[1], sorted_P_in, P)
         return uniq_in, np.asarray(P[np.argsort(sort)]), 1, 1
@@ -308,7 +313,7 @@ def sample(
         mask = uniq_in < max_uniq # set resolution cap
         if mask.sum() == 0:
             return uniq_in, P_in, 1, 1
-        uniq_to_split = np.random.choice(uniq_in[mask])
+        uniq_to_split = rng.choice(uniq_in[mask])
         uniq = split(uniq_to_split, np.copy(uniq_in))
         opt_amplitudes_forward = get_optimalmap(uniq)
         opt_amplitudes_backward = get_optimalmap(uniq_in)
@@ -335,11 +340,11 @@ def sample(
         constrained_mask_backward = np.isin(uniq_in, constrained_pixels_backward, assume_unique=True)
         P = np.concatenate((P_in[np.isin(uniq_in, uniq_to_split, assume_unique=True, invert=True)], np.zeros(4)))
         # forward
-        constrained_amplitudes_forward = L_forward @ np.random.standard_normal(len(L_forward)) + opt_amplitudes_forward[np.argsort(uniq)]
+        constrained_amplitudes_forward = L_forward @ rng.standard_normal(len(L_forward)) + opt_amplitudes_forward[np.argsort(uniq)]
         constrained_amplitudes_forward = constrained_amplitudes_forward[np.argsort(np.argsort(uniq))][constrained_mask_forward]
-        unconstrained_amplitudes_forward = np.where(np.random.rand(len(unconstrained_pixels_forward)) < 0.9,
-                                                    np.random.uniform(prior[0], upper_limits_forward, len(unconstrained_pixels_forward)),
-                                                    np.random.triangular(prior[0],prior[0],prior[1], len(unconstrained_pixels_forward)))
+        unconstrained_amplitudes_forward = np.where(rng.random(len(unconstrained_pixels_forward)) < 0.9,
+                                                    rng.uniform(prior[0], upper_limits_forward, len(unconstrained_pixels_forward)),
+                                                    rng.triangular(prior[0],prior[0],prior[1], len(unconstrained_pixels_forward)))
         P[constrained_mask_forward] = constrained_amplitudes_forward
         P[unconstrained_mask_forward] = unconstrained_amplitudes_forward
         
@@ -367,7 +372,7 @@ def sample(
         clusters_available_for_combining = get_available_pixels_for_combining(uniq_in)
         if len(clusters_available_for_combining) == 0:
             return uniq_in, P_in, 1, 1
-        uniq_to_combine = np.random.choice(clusters_available_for_combining)
+        uniq_to_combine = rng.choice(clusters_available_for_combining)
         uniq_of_combined_pixels = uniq_to_combine + np.arange(4)
         
         uniq = combine(uniq_to_combine, np.copy(uniq_in))
@@ -396,11 +401,11 @@ def sample(
         constrained_mask_backward = np.isin(uniq_in, constrained_pixels_backward, assume_unique=True)
         P = np.concatenate((P_in[np.isin(uniq_in, uniq_of_combined_pixels, assume_unique=True, invert=True)], np.zeros(1)))
         #forward
-        constrained_amplitudes_forward = L_forward @ np.random.standard_normal(len(L_forward)) + opt_amplitudes_forward[np.argsort(uniq)]
+        constrained_amplitudes_forward = L_forward @ rng.standard_normal(len(L_forward)) + opt_amplitudes_forward[np.argsort(uniq)]
         constrained_amplitudes_forward = constrained_amplitudes_forward[np.argsort(np.argsort(uniq))][constrained_mask_forward]
-        unconstrained_amplitudes_forward = np.where(np.random.rand(len(unconstrained_pixels_forward)) < 0.9,
-                                                    np.random.uniform(prior[0], upper_limits_forward, len(unconstrained_pixels_forward)),
-                                                    np.random.triangular(prior[0],prior[0],prior[1], len(unconstrained_pixels_forward)))
+        unconstrained_amplitudes_forward = np.where(rng.random(len(unconstrained_pixels_forward)) < 0.9,
+                                                    rng.uniform(prior[0], upper_limits_forward, len(unconstrained_pixels_forward)),
+                                                    rng.triangular(prior[0],prior[0],prior[1], len(unconstrained_pixels_forward)))
         P[constrained_mask_forward] = constrained_amplitudes_forward
         P[unconstrained_mask_forward] = unconstrained_amplitudes_forward
     
@@ -458,7 +463,7 @@ def sample(
 
     def step():
         outside_prior_checker = False
-        proposal = np.random.choice([change_amplitudes, split_a_pixel, combine_a_pixel, split_a_pixel_without_adjusting_others, combine_a_pixel_without_adjusting_others], p=[0.48,0.13,0.13,0.13,0.13])
+        proposal = rng.choice([change_amplitudes, split_a_pixel, combine_a_pixel, split_a_pixel_without_adjusting_others, combine_a_pixel_without_adjusting_others], p=[0.48,0.13,0.13,0.13,0.13])
         uniq, P, q_ratio, j_ratio = proposal(*samples[-1])
         new_point = (uniq, P)
         prior_ratio = (1/prior_range) ** (len(uniq) - len(samples[-1][0]))
@@ -474,13 +479,13 @@ def sample(
                 acceptance = np.min([1, model_prior_ratio*prior_ratio*np.exp(new_lnlike - previous_lnlike)*j_ratio*q_ratio]) # and the Jacobian is 1
             except OverflowError:
                 acceptance = 1
-        if np.random.rand() < acceptance:
+        if rng.random() < acceptance:
             samples.append(new_point)
             lnlikes.append(new_lnlike)
         elif proposal in (combine_a_pixel, split_a_pixel, combine_a_pixel_without_adjusting_others, split_a_pixel_without_adjusting_others):
             delayed_point, delayed_lnlike, delayed_acceptance = delayed_rejection_routine(new_point[0], new_point[1], proposal,
                                                                                           acceptance, new_lnlike, q_ratio, j_ratio)
-            if np.random.rand() < delayed_acceptance:
+            if rng.random() < delayed_acceptance:
                 samples.append(delayed_point)
                 lnlikes.append(delayed_lnlike)
             else:
