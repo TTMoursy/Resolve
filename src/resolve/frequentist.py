@@ -182,8 +182,11 @@ def information_criterion_analysis(
         unconstrained_pixels_indices = jnp.nonzero(check_for_unconstrained_pixels)[0]
         constrained_pixels_indices = jnp.setdiff1d(jnp.arange(len(mesh)), unconstrained_pixels_indices, assume_unique=True)
         upper_limits, _ = jax.vmap(jax.jit(bisection_wrapper), (None,0,0,None))(opt_map, jnp.arange(len(mesh)), opt_map, log10_density_upper)
-        lower_limits, _ = jax.vmap(jax.jit(bisection_wrapper), (None,0,None,0))(opt_map[constrained_pixels_indices], constrained_pixels_indices, log10_density_lower, opt_map[constrained_pixels_indices])
-        lower_limits = jnp.zeros_like(opt_map).at[constrained_pixels_indices].set(lower_limits).at[unconstrained_pixels_indices].set(log10_density_lower)
+        if len(constrained_pixels_indices) > 0:
+            lower_limits, _ = jax.vmap(jax.jit(bisection_wrapper), (None,0,None,0))(opt_map[constrained_pixels_indices], constrained_pixels_indices, log10_density_lower, opt_map[constrained_pixels_indices])
+            lower_limits = jnp.zeros_like(opt_map).at[constrained_pixels_indices].set(lower_limits).at[unconstrained_pixels_indices].set(log10_density_lower)
+        else:
+            lower_limits = jnp.ones_like(upper_limits).at[:].set(log10_density_lower)
         return lower_limits, upper_limits
     uncertainties = get_uncertainties(preferred_mesh, sigma)
     return information_criteria, meshes, log10_densities, uncertainties
